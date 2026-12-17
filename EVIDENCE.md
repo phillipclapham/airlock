@@ -1,6 +1,6 @@
 # First offline demonstration · 2026-12-14
 
-One disposable Linux trial of the Python reference. An operator-side runner used a separate trial identity and synthetic data; the project reviewed its reported output. The reference scripts here are the tested versions. This is a summary, not an independently reproducible record of the host configuration. No independent replication yet.
+One disposable Linux trial of the Python reference. An operator-side runner used a separate trial identity and synthetic data; the project reviewed its reported output. The tested scripts are in public commit `68092664` (local equivalent `66ce317`), not the later revisions of the evidence recorder and controls. This is a summary, not an independently reproducible record of the host configuration. No independent replication yet.
 
 | Observation | Result | Limit |
 |---|---|---|

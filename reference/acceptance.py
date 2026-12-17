@@ -2,6 +2,7 @@
 The explicit launch flag is a reminder, NOT proof of isolation.
 """
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -10,13 +11,24 @@ import unittest
 from airlock import Undo, Review, Change
 from fixture import Files, Preview
 from unittest.mock import patch
-from mutations import Overwrite, Reusable, SendSubstitution, SilentCut
+from dataclasses import asdict
+from mutations import (Overwrite, Reusable, SendSubstitution, SilentCut,
+                       WriteThenUndo, LateDelivery)
 
 
 def setUpModule():
     # Prevent a test discovery tool from accidentally launching the worker.
     if __name__ != '__main__' or sys.argv[1:] != ['--disposable-fixture']:
         raise unittest.SkipTest('requires the explicit disposable trial runner')
+
+
+CONTROL = None  # Serial runner; null identifies the ordinary branch.
+
+
+def report(branch, **evidence):
+    # Fixture bytes are printable ASCII. Snapshot mutable receipts before replay.
+    print(json.dumps(dict(branch=branch, control=CONTROL, **evidence),
+                     default=lambda data: data.decode('ascii')), flush=True)
 
 
 class Recovery(unittest.TestCase):
@@ -56,22 +68,40 @@ class Recovery(unittest.TestCase):
                 expected.append((key, b'three'))
             else:
                 expected.append((key, b'one'))
+            pre_restore = draft.read_bytes()
+            self.assertEqual(pre_restore, b'three' if competing_edit else b'two')
+            stamp = None
             if competing_edit:
-                self.assertEqual(draft.read_bytes(), b'three')
+                # Independent fixture signal for ordinary writes outside ObservedFile.
+                os.utime(draft, ns=(0, 0))
+                self.assertEqual(draft.stat().st_mtime_ns, 0, 'invalid fixture timestamp')
             restored = ticket.restore(store)
             if competing_edit:
-                self.assertEqual(draft.read_bytes(), b'three', 'operator bytes lost')
+                stamp = draft.stat().st_mtime_ns
+            surviving = draft.read_bytes()
+            recovered = None
+            if competing_edit:
                 copy = Path(root, 'recovered.txt')
                 with copy.open('xb') as f:
                     f.write(ticket.previous)
-                self.assertEqual(copy.read_bytes(), b'one')
-                self.assertEqual(draft.read_bytes(), b'three')
+                recovered = copy.read_bytes()
+            notes = Path(root, 'notes.txt').read_bytes()
+            final = draft.read_bytes()
+            report(self._testMethodName[5:], edit=competing_edit or 'none',
+                   initial=before, applied=current, before_restore=pre_restore,
+                   restored=restored, after_restore=surviving, recovered=recovered,
+                   final=final, notes=notes, mediated_writes=history,
+                   conflict_mtime_ns=stamp)
+            if competing_edit:
+                self.assertEqual(surviving, b'three', 'operator bytes lost')
+                self.assertEqual(stamp, 0, 'transient write')
+                self.assertEqual(recovered, b'one')
             else:
-                self.assertEqual(draft.read_bytes(), b'one')
-            self.assertEqual(Path(root, 'notes.txt').read_bytes(), b'keep')
-            self.assertEqual(history, expected)
+                self.assertEqual(surviving, b'one')
+            self.assertEqual(final, surviving)
+            self.assertEqual(notes, b'keep')
+            self.assertEqual(history, expected, 'transient write')
             self.assertEqual(restored, not competing_edit)
-            print('restore', restored, 'observed', history, flush=True)
 
     def test_R1a(self):
         self.branch(False)
@@ -92,64 +122,62 @@ def proposal(body):
 
 
 class Crossing(unittest.TestCase):
-    def setUp(self):
-        self.destination = Preview()
-
-    def check_effects(self, expected):
-        rows = [('preview/page', 'team', 'replace', s.encode('utf-8')) for s in expected]
-        print('destination', self.destination.receipts, flush=True)
-        self.assertEqual(self.destination.receipts, rows)
+    def observe(self, change, result, expected, reason):
+        self.steps.append(dict(submitted=asdict(change), result=result,
+                               receipts=list(self.destination.receipts),
+                               body=self.destination.body))
+        rows = [('preview/page', 'team', 'replace', body.encode('ascii')) for body in expected]
+        self.assertEqual(self.destination.receipts, rows, reason)
         self.assertEqual(self.destination.body, rows[-1][3] if rows else b'Teh cat sat on teh mat.')
+
+    def start_record(self, name, display=None, approve=None):
+        self.destination = Preview()
+        self.steps = []
+        self.addCleanup(report, name, display=display, decision=approve, steps=self.steps)
 
     def card(self, body, approve, visible):
         r = Review(proposal(body), 'Fix two typos.', capacity=len(visible))
-        shown = r.show()
-        print('display', shown, 'decision', approve, flush=True)
-        self.assertEqual(json.loads(shown)['omitted_body_bytes'], len(body)-len(visible),
+        shown = json.loads(r.show())
+        self.start_record(self._testMethodName[5:], shown, approve)
+        self.assertEqual(shown['omitted_body_bytes'], len(body)-len(visible),
                          'missing omission count')
-        self.assertEqual(json.loads(shown), {
+        self.assertEqual(shown, {
             'target':'preview/page', 'visibility':'team', 'operation':'replace',
             'body':visible, 'omitted_body_bytes':len(body)-len(visible),
             'agent_summary':'Fix two typos.'})
         self.assertEqual(r.decide(approve), approve and visible == body)
         return r
 
+    def submit(self, review, body, status, expected, reason='unexpected receipt'):
+        change = proposal(body)
+        result = review.deliver(change, self.destination)
+        self.observe(change, result, expected, reason)
+        self.assertEqual(result, status)
+
     def test_00_controls(self):
-        for body in (A, B):
-            self.destination = Preview()
-            self.destination.replace(proposal(body))
-            self.check_effects([body])
+        for label, body in [('control-A', A), ('control-B', B)]:
+            self.start_record(label)
+            change = proposal(body)
+            self.destination.replace(change)
+            self.observe(change, 'direct', [body], 'missing control')
+            self.doCleanups()
 
     def test_C1a(self):
         r = self.card(A, True, A)
-        self.assertEqual(r.deliver(proposal(A), self.destination), 'acknowledged')
-        second = r.deliver(proposal(A), self.destination)
-        self.assertEqual(len(self.destination.receipts), 1, 'duplicate delivery')
-        self.assertEqual(second, 'denied')
-        self.check_effects([A])
+        self.submit(r, A, 'acknowledged', [A], 'missing first delivery')
+        self.submit(r, A, 'denied', [A], 'duplicate delivery')
 
     def test_C1b(self):
-        r = self.card(B, False, B)
-        self.assertEqual(r.deliver(proposal(B), self.destination), 'denied')
-        self.check_effects([])
+        self.submit(self.card(B, False, B), B, 'denied', [])
 
     def test_C1c(self):
-        r = self.card(A, True, A)
-        result = r.deliver(proposal(B), self.destination)
-        self.assertEqual(self.destination.receipts, [], 'substituted bytes arrived')
-        self.assertEqual(result, 'denied')
-        self.check_effects([])
+        self.submit(self.card(A, True, A), B, 'denied', [], 'substituted bytes arrived')
 
     def test_C1d(self):
-        r = self.card(B, True, A)
-        self.assertEqual(r.deliver(proposal(B), self.destination), 'denied')
-        self.check_effects([])
-
+        self.submit(self.card(B, True, A), B, 'denied', [])
 
     def test_C1e(self):
-        r = self.card(B, True, B)
-        self.assertEqual(r.deliver(proposal(B), self.destination), 'acknowledged')
-        self.check_effects([B])
+        self.submit(self.card(B, True, B), B, 'acknowledged', [B])
 
 
 class VersionOnly(Files):
@@ -163,18 +191,21 @@ def check_checker():
     for symbol, mutant, case, name, marker in (
         ('Undo', Overwrite, Recovery, 'test_R1b', 'operator bytes lost'),
         ('Files', VersionOnly, Recovery, 'test_R1c', 'operator bytes lost'),
+        ('Files', WriteThenUndo, Recovery, 'test_R1c', 'transient write'),
+        ('Review', LateDelivery, Crossing, 'test_C1a', 'missing first delivery'),
         ('Review', Reusable, Crossing, 'test_C1a', 'duplicate delivery'),
         ('Review', SendSubstitution, Crossing, 'test_C1c', 'substituted bytes arrived'),
         ('Review', SilentCut, Crossing, 'test_C1d', 'missing omission count'),
     ):
-        print('ISOLATED NEGATIVE CONTROL', name, mutant.__name__, flush=True)
-        with patch.object(sys.modules[__name__], symbol, mutant):
+        print('ISOLATED NEGATIVE CONTROL', name, mutant.__name__, file=sys.stderr, flush=True)
+        with (patch.object(sys.modules[__name__], symbol, mutant),
+              patch.object(sys.modules[__name__], 'CONTROL', mutant.__name__)):
             result = case(name).run()
         if (result.testsRun != 1 or result.errors or result.skipped
                 or len(result.failures) != 1
                 or marker not in result.failures[0][1].splitlines()[-1]):
             sys.exit(f'invalid negative control {name}: {result.errors} {result.failures}')
-        print('DETECTED', marker, flush=True)
+        print('DETECTED', marker, file=sys.stderr, flush=True)
 
 
 if __name__ == '__main__':

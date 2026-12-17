@@ -3,17 +3,34 @@ from pathlib import Path
 from threading import Lock
 
 
+class ObservedFile:
+    """Record each completed fixture write before returning to store policy."""
+    def __init__(self, root, key, initial, observe):
+        self._path = Path(root, key)
+        self._key = key
+        self._observe = observe
+        with self._path.open('xb') as f:
+            f.write(initial)
+
+    def read_bytes(self):
+        return self._path.read_bytes()
+
+    def matches(self, previous):
+        p = self._path
+        return not p.is_symlink() and p.is_file() and self.read_bytes() == previous
+
+    def write_bytes(self, value):
+        self._path.write_bytes(value)
+        self._observe(self._key, self.read_bytes())
+
+
 class Files:
     """Single-owner store; not a CAS for arbitrary shared host directories."""
     def __init__(self, root, initial, observe):
-        self._paths = {key: Path(root, key) for key in initial}
+        self._paths = {k: ObservedFile(root, k, v, observe) for k, v in initial.items()}
         self._last = dict(initial)  # exact bytes are cheap for this fixture
         self._lock = Lock()
-        self._observe = observe
         self._versions = dict.fromkeys(initial, 0)
-        for key, value in initial.items():
-            with self._paths[key].open('xb') as f:
-                f.write(value)
 
     def read(self, key):
         with self._lock:
@@ -25,12 +42,11 @@ class Files:
                 return False
             path = self._paths[key]
             # Detect completed external changes. Not an atomic OS-level CAS.
-            if path.is_symlink() or not path.is_file() or path.read_bytes() != self._last[key]:
+            if not path.matches(self._last[key]):
                 return False
             path.write_bytes(value)
             self._last[key] = value
             self._versions[key] += 1
-            self._observe(key, path.read_bytes())
             return True
 
 

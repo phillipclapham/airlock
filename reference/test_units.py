@@ -3,7 +3,7 @@ from dataclasses import replace
 import json
 import unittest
 from unittest.mock import Mock, patch
-from fixture import Files
+from fixture import Files, Preview
 from airlock import Change, Review, Undo
 
 
@@ -72,6 +72,27 @@ class Components(unittest.TestCase):
         self.assertTrue(Undo('x', b'one', 0).restore(store))
         path.write_bytes.assert_called_once_with(b'one')
 
+    def test_conflict_history(self):
+        from io import BytesIO
+        path = Mock()
+        path.open.return_value = BytesIO()
+        path.is_symlink.return_value = False
+        path.is_file.return_value = True
+        path.read_bytes.return_value = b'one'
+
+        def write(value):
+            path.read_bytes.return_value = value
+        path.write_bytes.side_effect = write
+        history = []
+        with patch('fixture.Path', return_value=path):
+            store = Files('unused', {'x': b'one'}, lambda k, v: history.append((k, v)))
+        self.assertTrue(store.replace_if_current('x', 0, b'two'))
+        self.assertEqual(history, [('x', b'two')])
+        write(b'three')  # direct edit outside the fixture history
+        self.assertFalse(Undo('x', b'one', 1).restore(store))
+        self.assertEqual(path.read_bytes(), b'three')
+        self.assertEqual(history, [('x', b'two')], 'transient write')
+
     def test_conflicting_writer(self):
         class Store:
             version = 20
@@ -99,11 +120,15 @@ class Components(unittest.TestCase):
 
     def test_delivers_once(self):
         r = self.review(); r.show(); r.decide(True)
-        first = r.deliver(self.item, self.sink)
-        second = r.deliver(self.item, self.sink)
-        self.assertEqual(self.sink.replace.call_count, 1, 'duplicate delivery')
-        self.sink.replace.assert_called_once_with(self.item)
-        self.assertEqual((first, second), ('acknowledged', 'denied'))
+        destination = Preview()
+        expected = [('x', 'private', 'replace', b'abc')]
+        self.assertEqual(r.deliver(self.item, destination), 'acknowledged')
+        self.assertEqual(destination.receipts, expected, 'missing first delivery')
+        self.assertEqual(destination.body, b'abc')
+        second = r.deliver(self.item, destination)
+        self.assertEqual(destination.receipts, expected, 'duplicate delivery')
+        self.assertEqual(destination.body, b'abc')
+        self.assertEqual(second, 'denied')
 
     def test_uncertain_outcome_cannot_reuse_approval(self):
         r = self.review(); r.show(); r.decide(True)

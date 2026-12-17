@@ -1,4 +1,4 @@
-"""Can our component checks detect four specific mistakes?
+"""Can our component checks detect six specific mistakes?
 
 Direct launch runs only the in-memory unit checks. Substitute a faulty implementation for one
 check at a time. A crash, skip or unrelated assertion is not a detection.
@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 import test_units
 from airlock import Review, Undo
+from fixture import Files
 
 
 class Overwrite(Undo):
@@ -37,7 +38,31 @@ class SilentCut(Review):
         return json.dumps(data)
 
 
+class WriteThenUndo(Files):
+    """Incorrect history, same final bytes and reported conflict."""
+    def replace_if_current(self, key, expected, value):
+        file = self._paths[key]
+        if file.matches(self._last[key]):
+            return super().replace_if_current(key, expected, value)
+        previous = file.read_bytes()
+        file.write_bytes(value)
+        file.write_bytes(previous)
+        return False
+
+
+class LateDelivery(Review):
+    """Simulate an acknowledgement arriving before the first effect."""
+    def deliver(self, candidate, destination):
+        if not hasattr(self, 'pending'):
+            self.pending = candidate
+            return 'acknowledged'
+        destination.replace(self.pending)
+        return 'denied'
+
+
 CASES = (
+    (WriteThenUndo, 'conflict_history', 'transient write'),
+    (LateDelivery, 'delivers_once', 'missing first delivery'),
     (Overwrite, 'conflicting_writer', 'newer bytes changed'),
     (SendSubstitution, 'substituted_payload', 'substituted bytes arrived'),
     (Reusable, 'delivers_once', 'duplicate delivery'),

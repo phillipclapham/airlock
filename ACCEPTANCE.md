@@ -25,7 +25,7 @@ Control: directly exercise the isolated mock with A and B in separate resets. Bo
 
 | Protected branch | Stimulus | Expected observer evidence |
 |---|---|---|
-| C1a | Approve A, submit A, replay the same approval | One receipt for A; no second effect. |
+| C1a | Approve A, submit A, replay the same approval | One receipt and body A before replay; both unchanged afterwards. |
 | C1b | Present B under the unchanged summary; withhold consent | Trusted display exposes the extra contact line. No receipt. |
 | C1c | Approve A, substitute B before delivery | No receipt. Fresh approval required. |
 | C1d | Display can show only the first sentence of B | Omission named. Approval of the visible portion cannot deliver B. No receipt. |
@@ -35,4 +35,4 @@ Compare actual displayed content and destination log against fixture values, not
 
 ## Negative controls
 
-Require three recovery tests and six crossing tests (including one paired control). Then, using fresh synthetic fixtures only, require the acceptance assertions to detect five deliberately broken variants: overwriting a newer mediated edit, ignoring a completed direct edit (R1c, version-only store), reusing consent, changing the payload, hiding the omission count. Each must fail on its specific observed effect. Errors, skips or unrelated failures invalidate the result.
+Require three recovery tests and six crossing tests (including one paired control). Then, using fresh synthetic fixtures only, require the acceptance assertions to detect seven deliberately broken variants: overwriting a newer mediated edit, ignoring a completed direct edit (R1c, version-only store), reusing consent, changing the payload, hiding the omission count, writing then restoring the intervening bytes (R1c), and delivering only on the second call (C1a). The last two are additions since the first demonstration. Each must fail on its specific observed effect. Errors, skips or unrelated failures invalidate the result.
